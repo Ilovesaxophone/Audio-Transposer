@@ -1,7 +1,9 @@
 <!DOCTYPE html>
 <html>
 <head>
-<title>Audio Transposer</title>
+<title>Sheet Music Transcriber</title>
+<!-- Load abcjs library for rendering real sheet music -->
+<script src="https://jsdelivr.net"></script>
 <style>
 body {
 font-family: Arial, sans-serif;
@@ -14,7 +16,7 @@ background-color: white;
 border: 2px solid black;
 padding: 15px;
 margin-bottom: 15px;
-width: 500px;
+width: 650px;
 }
 
 h1 {
@@ -27,10 +29,27 @@ font-weight: bold;
 color: green;
 }
 
-textarea {
-width: 480px;
-height: 120px;
+.stats {
 font-size: 16px;
+background: #f4f7fb;
+padding: 8px;
+border: 1px solid #ccc;
+margin-bottom: 10px;
+}
+
+textarea {
+width: 620px;
+height: 70px;
+font-size: 14px;
+}
+
+#paper {
+width: 630px;
+overflow-x: auto;
+background: white;
+border: 1px solid #ccc;
+padding: 5px;
+min-height: 150px;
 }
 
 button {
@@ -42,16 +61,16 @@ cursor: pointer;
 </head>
 <body>
 
-<h1>Music Note Transcriber</h1>
-<p>made for band class so i dont have to write down notes by hand</p>
+<h1>Sheet Music Transcriber</h1>
+<p>detects notes, rhythm lengths, tempo, and key signature.</p>
 
 <div class="box">
 <p><b>Pick your instrument:</b></p>
-<select id="inst">
-<option value="0">Piano / Flute (Concert C)</option>
-<option value="2">Trumpet / Clarinet (Bb)</option>
-<option value="9">Alto Sax (Eb)</option>
-<option value="7">French Horn (F)</option>
+<select id="inst" onchange="renderSheetMusic()">
+<option value="0">(Instrument in C)</option>
+<option value="2">(Instrument in Bb)</option>
+<option value="9">(Instrument in Eb)</option>
+<option value="7">(Instrument in F)</option>
 </select>
 </div>
 
@@ -73,7 +92,17 @@ cursor: pointer;
 <p>Current Note:</p>
 <div id="noteDisplay">---</div>
 <br>
-<p><b>Saved Notes:</b></p>
+<div class="stats">
+<b>Detected Key:</b> <span id="keyDisplay">C Major</span> &nbsp;|&nbsp;
+<b>Estimated Tempo:</b> <span id="bpmDisplay">120 BPM</span> &nbsp;|&nbsp;
+<b>Time Signature:</b> 4/4
+</div>
+
+<p><b>Sheet Music:</b></p>
+<div id="paper"></div>
+<br>
+
+<p><b>Saved Notes (Text):</b></p>
 <textarea id="output" readonly></textarea>
 <br>
 <button onclick="clearNotes()">Clear</button>
@@ -81,7 +110,6 @@ cursor: pointer;
 </div>
 
 <script>
-// notes array
 var notes = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
 var ctx;
@@ -91,8 +119,16 @@ var micNode;
 var fileNode;
 var loop;
 
-var lastNote = "";
-var count = 0;
+// Tracking state for pitch, duration, and tempo
+var lastMidi = -1;
+var stableFrames = 0;
+var noteStartTime = 0;
+var isNoteActive = false;
+
+// Stores recorded note objects: { midi: 60, durationMs: 500 }
+var recordedNotes = [];
+var detectedKey = "C";
+var estimatedBpm = 120;
 
 function initAudio() {
 if (!ctx) {
@@ -105,7 +141,6 @@ ctx.resume();
 }
 }
 
-// got this pitch math from a stackoverflow post and tweaked it
 function findPitch(buf, sr) {
 var total = 0;
 for (var i = 0; i < buf.length; i++) {
@@ -114,7 +149,7 @@ total = total + (buf[i] * buf[i]);
 
 var vol = Math.sqrt(total / buf.length);
 if (vol < 0.015) {
-return -1; // too quiet
+return -1;
 }
 
 var half = Math.floor(buf.length / 2);
@@ -133,7 +168,6 @@ bestOffset = offset;
 }
 }
 
-// check if it was actually a clean wave
 if (bestDiff / half > 0.12) {
 return -1;
 }
@@ -141,14 +175,31 @@ return -1;
 return sr / bestOffset;
 }
 
-function getNoteName(f) {
+function freqToMidi(f) {
 var midi = Math.round(12 * (Math.log(f / 440) / Math.log(2))) + 69;
 var shift = parseInt(document.getElementById("inst").value);
-midi = midi + shift;
+return midi + shift;
+}
 
+function midiToText(midi) {
 var n = notes[midi % 12];
 var oct = Math.floor(midi / 12) - 1;
 return n + oct;
+}
+
+// Finalize a note when the player stops or switches notes
+function commitCurrentNote() {
+if (!isNoteActive || lastMidi == -1) return;
+
+var durationMs = performance.now() - noteStartTime;
+// Ignore tiny glitches under 120ms
+if (durationMs >= 120) {
+recordedNotes.push({ midi: lastMidi, durationMs: durationMs });
+document.getElementById("output").value += midiToText(lastMidi) + " ";
+analyzeKeyAndTempo();
+renderSheetMusic();
+}
+isNoteActive = false;
 }
 
 function run() {
@@ -158,26 +209,146 @@ analyser.getFloatTimeDomainData(arr);
 var freq = findPitch(arr, ctx.sampleRate);
 
 if (freq > 55 && freq < 2000) {
-var note = getNoteName(freq);
-document.getElementById("noteDisplay").innerHTML = note;
+var midi = freqToMidi(freq);
+document.getElementById("noteDisplay").innerHTML = midiToText(midi);
 
-// wait 10 frames so random squeaks dont get logged
-if (note == lastNote) {
-count++;
-if (count == 10) {
-document.getElementById("output").value += note + " ";
+if (midi == lastMidi) {
+stableFrames++;
+// Confirm note after 6 steady frames
+if (stableFrames == 6 && !isNoteActive) {
+isNoteActive = true;
+noteStartTime = performance.now();
 }
 } else {
-lastNote = note;
-count = 1;
+// Pitch changed: save the previous note first
+commitCurrentNote();
+lastMidi = midi;
+stableFrames = 1;
 }
 } else {
+// Silence detected: save the note that just ended
+commitCurrentNote();
 document.getElementById("noteDisplay").innerHTML = "---";
-lastNote = "";
-count = 0;
+lastMidi = -1;
+stableFrames = 0;
 }
 
 loop = requestAnimationFrame(run);
+}
+
+// Estimate BPM from average note length & guess Key Signature using scale matching
+function analyzeKeyAndTempo() {
+if (recordedNotes.length == 0) return;
+
+// 1. Estimate Tempo (assume median note duration is roughly a quarter note)
+var durations = recordedNotes.map(function(n) { return n.durationMs; }).sort(function(a, b) { return a - b; });
+var medianMs = durations[Math.floor(durations.length / 2)];
+var rawBpm = Math.round(60000 / medianMs);
+// Clamp BPM to realistic band range (60 - 180 BPM)
+estimatedBpm = Math.max(60, Math.min(180, rawBpm));
+document.getElementById("bpmDisplay").innerHTML = estimatedBpm + " BPM";
+
+// 2. Guess Key Signature by checking which major scale fits the most played notes
+var majorScales = {
+"C": [0, 2, 4, 5, 7, 9, 11],
+"G": [7, 9, 11, 0, 2, 4, 6],
+"D": [2, 4, 6, 7, 9, 11, 1],
+"A": [9, 11, 1, 2, 4, 6, 8],
+"E": [4, 6, 8, 9, 11, 1, 3],
+"F": [5, 7, 9, 10, 0, 2, 4],
+"Bb": [10, 0, 2, 3, 5, 7, 9],
+"Eb": [3, 5, 7, 8, 10, 0, 2],
+"Ab": [8, 10, 0, 1, 3, 5, 7]
+};
+
+var bestKey = "C";
+var bestScore = -1;
+
+for (var key in majorScales) {
+var scale = majorScales[key];
+var score = 0;
+for (var i = 0; i < recordedNotes.length; i++) {
+var pitchClass = recordedNotes[i].midi % 12;
+if (scale.indexOf(pitchClass) !== -1) {
+score++;
+}
+}
+// Bonus point if the first or last note is the root of the key
+if (recordedNotes[0].midi % 12 == scale[0]) score += 0.5;
+if (recordedNotes[recordedNotes.length - 1].midi % 12 == scale[0]) score += 0.5;
+
+if (score > bestScore) {
+bestScore = score;
+bestKey = key;
+}
+}
+
+detectedKey = bestKey;
+document.getElementById("keyDisplay").innerHTML = detectedKey + " Major";
+}
+
+// Convert MIDI number + duration into ABC notation string
+function midiToAbcNote(midi, beats) {
+var abcPitchNames = ["C", "^C", "D", "^D", "E", "F", "^F", "G", "^G", "A", "^A", "B"];
+var pitch = abcPitchNames[midi % 12];
+var oct = Math.floor(midi / 12) - 1;
+
+// ABC notation octave formatting (Middle C = C4 is "C", C5 is "c")
+var noteStr = "";
+if (oct <= 4) {
+noteStr = pitch;
+for (var i = oct; i < 4; i++) noteStr += ",";
+} else {
+noteStr = pitch.toLowerCase();
+for (var i = 5; i < oct; i++) noteStr += "'";
+}
+
+// Snap beat length to eighth (1/2), quarter (1), half (2), or whole (4)
+if (beats <= 0.65) return noteStr + "/2";
+if (beats <= 1.4) return noteStr;
+if (beats <= 2.8) return noteStr + "2";
+return noteStr + "4";
+}
+
+function renderSheetMusic() {
+var quarterMs = 60000 / estimatedBpm;
+var abcBody = "";
+var beatsInBar = 0;
+
+for (var i = 0; i < recordedNotes.length; i++) {
+var item = recordedNotes[i];
+var beats = item.durationMs / quarterMs;
+
+// Quantize beat value for barline tracking
+var quantizedBeats = 1;
+if (beats <= 0.65) quantizedBeats = 0.5;
+else if (beats <= 1.4) quantizedBeats = 1;
+else if (beats <= 2.8) quantizedBeats = 2;
+else quantizedBeats = 4;
+
+abcBody += midiToAbcNote(item.midi, beats) + " ";
+beatsInBar += quantizedBeats;
+
+// Add a barline every 4 beats (4/4 time)
+if (beatsInBar >= 4) {
+abcBody += "| ";
+beatsInBar = 0;
+}
+}
+
+if (abcBody == "") {
+abcBody = "z4 |]"; // Empty measure rest when blank
+}
+
+var abcString =
+"X:1\n" +
+"M:4/4\n" +
+"L:1/4\n" +
+"Q:1/4=" + estimatedBpm + "\n" +
+"K:" + detectedKey + "\n" +
+abcBody;
+
+ABCJS.renderAbc("paper", abcString, { responsive: "resize" });
 }
 
 function startMic() {
@@ -200,46 +371,19 @@ alert("mic didnt work, check permissions");
 }
 
 function stopMic() {
-cancelAnimationFrame(loop);
-if (micStream) {
-var tracks = micStream.getTracks();
-for (var i = 0; i < tracks.length; i++) {
-tracks[i].stop();
-}
-}
-document.getElementById("startBtn").disabled = false;
-document.getElementById("stopBtn").disabled = true;
-document.getElementById("msg").innerHTML = "status: stopped";
-document.getElementById("noteDisplay").innerHTML = "---";
-}
-
-document.getElementById("fileUp").onchange = function() {
-stopMic();
-var f = this.files[0];
-if (f) {
-var player = document.getElementById("aud");
-player.src = URL.createObjectURL(f);
-}
-};
-
-var player = document.getElementById("aud");
-player.onplay = function() {
-stopMic();
-initAudio();
-if (!fileNode) {
-fileNode = ctx.createMediaElementSource(player);
-fileNode.connect(analyser);
-analyser.connect(ctx.destination);
-}
-run();
-};
-
-player.onpause = function() {
+commitCurrentNote();
+commitCurrentNote();
 cancelAnimationFrame(loop);
 };
 
 function clearNotes() {
+recordedNotes = [];
+detectedKey = "C";
+estimatedBpm = 120;
 document.getElementById("output").value = "";
+document.getElementById("keyDisplay").innerHTML = "C Major";
+document.getElementById("bpmDisplay").innerHTML = "120 BPM";
+renderSheetMusic();
 }
 
 function copyNotes() {
@@ -248,6 +392,9 @@ box.select();
 document.execCommand("copy");
 alert("copied!");
 }
+
+// Draw empty staff on page load
+renderSheetMusic();
 </script>
 
 </body>
