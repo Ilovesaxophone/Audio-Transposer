@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>note finder thing</title>
+<style>
+body {
+font-family: Arial, sans-serif;
+background-color: #e8eef5;
+margin: 30px;
+}
+
+.box {
+background-color: white;
+border: 2px solid black;
+padding: 15px;
+margin-bottom: 15px;
+width: 500px;
+}
+
+h1 {
+color: darkblue;
+}
+
+#noteDisplay {
+font-size: 45px;
+font-weight: bold;
+color: green;
+}
+
+textarea {
+width: 480px;
+height: 120px;
+font-size: 16px;
+}
+
+button {
+padding: 6px 12px;
+margin-top: 5px;
+cursor: pointer;
+}
+</style>
+</head>
+<body>
+
+<h1>Music Note Transcriber</h1>
+<p>made for band class so i dont have to write down notes by hand</p>
+
+<div class="box">
+<p><b>Pick your instrument:</b></p>
+<select id="inst">
+<option value="0">Piano / Flute (Concert C)</option>
+<option value="2">Trumpet / Clarinet (Bb)</option>
+<option value="9">Alto Sax (Eb)</option>
+<option value="7">French Horn (F)</option>
+</select>
+</div>
+
+<div class="box">
+<p><b>Option 1: Use Mic</b></p>
+<button id="startBtn" onclick="startMic()">Turn On Mic</button>
+<button id="stopBtn" onclick="stopMic()" disabled>Stop</button>
+<p id="msg">status: not doing anything</p>
+</div>
+
+<div class="box">
+<p><b>Option 2: Upload Audio File</b></p>
+<input type="file" id="fileUp" accept="audio/*">
+<br><br>
+<audio id="aud" controls></audio>
+</div>
+
+<div class="box">
+<p>Current Note:</p>
+<div id="noteDisplay">---</div>
+<br>
+<p><b>Saved Notes:</b></p>
+<textarea id="output" readonly></textarea>
+<br>
+<button onclick="clearNotes()">Clear</button>
+<button onclick="copyNotes()">Copy</button>
+</div>
+
+<script>
+// notes array
+var notes = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+var ctx;
+var analyser;
+var micStream;
+var micNode;
+var fileNode;
+var loop;
+
+var lastNote = "";
+var count = 0;
+
+function initAudio() {
+if (!ctx) {
+ctx = new AudioContext();
+analyser = ctx.createAnalyser();
+analyser.fftSize = 2048;
+}
+if (ctx.state == "suspended") {
+ctx.resume();
+}
+}
+
+// got this pitch math from a stackoverflow post and tweaked it
+function findPitch(buf, sr) {
+var total = 0;
+for (var i = 0; i < buf.length; i++) {
+total = total + (buf[i] * buf[i]);
+}
+
+var vol = Math.sqrt(total / buf.length);
+if (vol < 0.015) {
+return -1; // too quiet
+}
+
+var half = Math.floor(buf.length / 2);
+var bestOffset = -1;
+var bestDiff = 999999;
+
+for (var offset = 20; offset < half; offset++) {
+var diff = 0;
+for (var i = 0; i < half; i++) {
+diff += Math.abs(buf[i] - buf[i + offset]);
+}
+
+if (diff < bestDiff) {
+bestDiff = diff;
+bestOffset = offset;
+}
+}
+
+// check if it was actually a clean wave
+if (bestDiff / half > 0.12) {
+return -1;
+}
+
+return sr / bestOffset;
+}
+
+function getNoteName(f) {
+var midi = Math.round(12 * (Math.log(f / 440) / Math.log(2))) + 69;
+var shift = parseInt(document.getElementById("inst").value);
+midi = midi + shift;
+
+var n = notes[midi % 12];
+var oct = Math.floor(midi / 12) - 1;
+return n + oct;
+}
+
+function run() {
+var arr = new Float32Array(analyser.fftSize);
+analyser.getFloatTimeDomainData(arr);
+
+var freq = findPitch(arr, ctx.sampleRate);
+
+if (freq > 55 && freq < 2000) {
+var note = getNoteName(freq);
+document.getElementById("noteDisplay").innerHTML = note;
+
+// wait 10 frames so random squeaks dont get logged
+if (note == lastNote) {
+count++;
+if (count == 10) {
+document.getElementById("output").value += note + " ";
+}
+} else {
+lastNote = note;
+count = 1;
+}
+} else {
+document.getElementById("noteDisplay").innerHTML = "---";
+lastNote = "";
+count = 0;
+}
+
+loop = requestAnimationFrame(run);
+}
+
+function startMic() {
+document.getElementById("aud").pause();
+initAudio();
+
+navigator.mediaDevices.getUserMedia({ audio: true }).then(function(stream) {
+micStream = stream;
+micNode = ctx.createMediaStreamSource(stream);
+micNode.connect(analyser);
+
+document.getElementById("startBtn").disabled = true;
+document.getElementById("stopBtn").disabled = false;
+document.getElementById("msg").innerHTML = "status: listening...";
+run();
+}).catch(function(e) {
+console.log(e);
+alert("mic didnt work, check permissions");
+});
+}
+
+function stopMic() {
+cancelAnimationFrame(loop);
+if (micStream) {
+var tracks = micStream.getTracks();
+for (var i = 0; i < tracks.length; i++) {
+tracks[i].stop();
+}
+}
+document.getElementById("startBtn").disabled = false;
+document.getElementById("stopBtn").disabled = true;
+document.getElementById("msg").innerHTML = "status: stopped";
+document.getElementById("noteDisplay").innerHTML = "---";
+}
+
+document.getElementById("fileUp").onchange = function() {
+stopMic();
+var f = this.files[0];
+if (f) {
+var player = document.getElementById("aud");
+player.src = URL.createObjectURL(f);
+}
+};
+
+var player = document.getElementById("aud");
+player.onplay = function() {
+stopMic();
+initAudio();
+if (!fileNode) {
+fileNode = ctx.createMediaElementSource(player);
+fileNode.connect(analyser);
+analyser.connect(ctx.destination);
+}
+run();
+};
+
+player.onpause = function() {
+cancelAnimationFrame(loop);
+};
+
+function clearNotes() {
+document.getElementById("output").value = "";
+}
+
+function copyNotes() {
+var box = document.getElementById("output");
+box.select();
+document.execCommand("copy");
+alert("copied!");
+}
+</script>
+
+</body>
+</html>
